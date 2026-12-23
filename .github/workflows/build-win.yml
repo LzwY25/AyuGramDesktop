@@ -91,6 +91,67 @@ jobs:
           key: ${{ runner.OS }}-x64-libs-base-v1-${{ env.CACHE_KEY }}
           restore-keys: ${{ runner.OS }}-x64-libs-base-v1-
 
+      # Must run BEFORE cleaning C:\ProgramData\Microsoft\VisualStudio\Packages
+      - name: Ensure Visual Studio 14.44 + ATL
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          $instances = @(& $vswhere -all -products '*' -format json | ConvertFrom-Json)
+          foreach ($inst in $instances) {
+            Write-Host "VS Instance: $($inst.displayName) ($($inst.installationVersion)) at $($inst.installationPath)"
+            $msvcDir = Join-Path $inst.installationPath 'VC\Tools\MSVC'
+            if (Test-Path $msvcDir) {
+              Get-ChildItem $msvcDir -Directory | ForEach-Object {
+                $hasAtl = Test-Path (Join-Path $_.FullName 'atlmfc\include\atlbase.h')
+                Write-Host "  Toolset $($_.Name) (ATL=$hasAtl)"
+              }
+            }
+          }
+          $targetInst = $null
+          $toolset = $null
+          foreach ($inst in $instances) {
+            $msvcDir = Join-Path $inst.installationPath 'VC\Tools\MSVC'
+            if (Test-Path $msvcDir) {
+              $found = Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' } | Sort-Object Name -Descending | Select-Object -First 1
+              if ($found) {
+                $targetInst = $inst
+                $toolset = $found
+                break
+              }
+            }
+          }
+          if (-not $targetInst) {
+            $targetInst = $instances | Select-Object -First 1
+          }
+          $header = if ($toolset) { Join-Path $toolset.FullName 'atlmfc\include\atlbase.h' } else { $null }
+          if ($header -and (Test-Path $header)) {
+            Write-Host "MSVC 14.44 + ATL already present at $($toolset.FullName)."
+            exit 0
+          }
+          $isVs18 = $targetInst.installationVersion -like '18.*'
+          $addArgs = @()
+          if (-not $toolset) {
+            $addArgs += @('--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64')
+          }
+          if ($isVs18 -or (-not $toolset)) {
+            $addArgs += @('--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL')
+          } else {
+            $addArgs += @('--add', 'Microsoft.VisualStudio.Component.VC.ATL')
+          }
+          Write-Host "Running VS Installer modify on $($targetInst.installationPath): $($addArgs -join ' ')"
+          $args = @('modify', '--installPath', "`"$($targetInst.installationPath)`"") + $addArgs + @('--quiet', '--norestart', '--nocache')
+          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
+          if ($proc.ExitCode -notin @(0, 3010)) {
+            Get-ChildItem $env:TEMP -Filter 'dd_*error*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 2 | ForEach-Object {
+              Write-Host "=== $($_.Name) ==="
+              Get-Content $_.FullName -Tail 40
+            }
+            throw "VS Installer exited with $($proc.ExitCode)."
+          }
+
       - name: Clean up preinstalled software
         if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
         shell: pwsh
@@ -112,41 +173,6 @@ jobs:
           sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
           git config --global user.email "builder@example.com"
           git config --global user.name "Builder"
-
-      - name: Ensure Visual Studio 14.44 + ATL
-        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
-          $vswhere = Join-Path $installer 'vswhere.exe'
-          $setup = Join-Path $installer 'setup.exe'
-          $paths = @(& $vswhere -all -products '*' -property installationPath)
-          $targetPath = $null
-          $toolset = $null
-          foreach ($p in $paths) {
-            $msvcDir = Join-Path $p 'VC\Tools\MSVC'
-            if (Test-Path $msvcDir) {
-              $found = Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' } | Sort-Object Name -Descending | Select-Object -First 1
-              if ($found) {
-                $targetPath = $p
-                $toolset = $found
-                break
-              }
-            }
-          }
-          if (-not $targetPath) {
-            $targetPath = @(& $vswhere -latest -products '*' -property installationPath)[0]
-          }
-          $header = if ($toolset) { Join-Path $toolset.FullName 'atlmfc\include\atlbase.h' } else { $null }
-          if ($header -and (Test-Path $header)) {
-            Write-Host "MSVC 14.44 + ATL already present at $($toolset.FullName)."
-            exit 0
-          }
-          $args = @('modify', '--installPath', "`"$targetPath`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', '--quiet', '--norestart', '--nocache')
-          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
-          if ($proc.ExitCode -notin @(0, 3010)) {
-            throw "VS Installer exited with $($proc.ExitCode)."
-          }
 
       - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
         if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
@@ -253,6 +279,28 @@ jobs:
           key: ${{ runner.OS }}-x64-qt-v1-${{ env.CACHE_KEY }}
           restore-keys: ${{ runner.OS }}-x64-qt-v1-
 
+      - name: Ensure Visual Studio 14.44
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          $instances = @(& $vswhere -all -products '*' -format json | ConvertFrom-Json)
+          foreach ($inst in $instances) {
+            $msvcDir = Join-Path $inst.installationPath 'VC\Tools\MSVC'
+            if ((Test-Path $msvcDir) -and (Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' })) {
+              Write-Host "MSVC 14.44 already present at $msvcDir."
+              exit 0
+            }
+          }
+          $targetInst = $instances | Select-Object -First 1
+          $args = @('modify', '--installPath', "`"$($targetInst.installationPath)`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--quiet', '--norestart', '--nocache')
+          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
+          if ($proc.ExitCode -notin @(0, 3010)) {
+            throw "VS Installer exited with $($proc.ExitCode)."
+          }
+
       - name: Clean up preinstalled software
         if: steps.cache-qt.outputs.cache-hit != 'true'
         shell: pwsh
@@ -301,41 +349,6 @@ jobs:
           sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
           git config --global user.email "builder@example.com"
           git config --global user.name "Builder"
-
-      - name: Ensure Visual Studio 14.44 + ATL
-        if: steps.cache-qt.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
-          $vswhere = Join-Path $installer 'vswhere.exe'
-          $setup = Join-Path $installer 'setup.exe'
-          $paths = @(& $vswhere -all -products '*' -property installationPath)
-          $targetPath = $null
-          $toolset = $null
-          foreach ($p in $paths) {
-            $msvcDir = Join-Path $p 'VC\Tools\MSVC'
-            if (Test-Path $msvcDir) {
-              $found = Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' } | Sort-Object Name -Descending | Select-Object -First 1
-              if ($found) {
-                $targetPath = $p
-                $toolset = $found
-                break
-              }
-            }
-          }
-          if (-not $targetPath) {
-            $targetPath = @(& $vswhere -latest -products '*' -property installationPath)[0]
-          }
-          $header = if ($toolset) { Join-Path $toolset.FullName 'atlmfc\include\atlbase.h' } else { $null }
-          if ($header -and (Test-Path $header)) {
-            Write-Host "MSVC 14.44 + ATL already present at $($toolset.FullName)."
-            exit 0
-          }
-          $args = @('modify', '--installPath', "`"$targetPath`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', '--quiet', '--norestart', '--nocache')
-          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
-          if ($proc.ExitCode -notin @(0, 3010)) {
-            throw "VS Installer exited with $($proc.ExitCode)."
-          }
 
       - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
         if: steps.cache-qt.outputs.cache-hit != 'true'
@@ -423,6 +436,28 @@ jobs:
           key: ${{ runner.OS }}-x64-libs-tail-v1-${{ env.CACHE_KEY }}
           restore-keys: ${{ runner.OS }}-x64-libs-tail-v1-
 
+      - name: Ensure Visual Studio 14.44
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          $instances = @(& $vswhere -all -products '*' -format json | ConvertFrom-Json)
+          foreach ($inst in $instances) {
+            $msvcDir = Join-Path $inst.installationPath 'VC\Tools\MSVC'
+            if ((Test-Path $msvcDir) -and (Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' })) {
+              Write-Host "MSVC 14.44 already present at $msvcDir."
+              exit 0
+            }
+          }
+          $targetInst = $instances | Select-Object -First 1
+          $args = @('modify', '--installPath', "`"$($targetInst.installationPath)`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--quiet', '--norestart', '--nocache')
+          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
+          if ($proc.ExitCode -notin @(0, 3010)) {
+            throw "VS Installer exited with $($proc.ExitCode)."
+          }
+
       - name: Clean up preinstalled software
         if: steps.cache-libs-tail.outputs.cache-hit != 'true'
         shell: pwsh
@@ -481,41 +516,6 @@ jobs:
           git config --global user.email "builder@example.com"
           git config --global user.name "Builder"
 
-      - name: Ensure Visual Studio 14.44 + ATL
-        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
-          $vswhere = Join-Path $installer 'vswhere.exe'
-          $setup = Join-Path $installer 'setup.exe'
-          $paths = @(& $vswhere -all -products '*' -property installationPath)
-          $targetPath = $null
-          $toolset = $null
-          foreach ($p in $paths) {
-            $msvcDir = Join-Path $p 'VC\Tools\MSVC'
-            if (Test-Path $msvcDir) {
-              $found = Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' } | Sort-Object Name -Descending | Select-Object -First 1
-              if ($found) {
-                $targetPath = $p
-                $toolset = $found
-                break
-              }
-            }
-          }
-          if (-not $targetPath) {
-            $targetPath = @(& $vswhere -latest -products '*' -property installationPath)[0]
-          }
-          $header = if ($toolset) { Join-Path $toolset.FullName 'atlmfc\include\atlbase.h' } else { $null }
-          if ($header -and (Test-Path $header)) {
-            Write-Host "MSVC 14.44 + ATL already present at $($toolset.FullName)."
-            exit 0
-          }
-          $args = @('modify', '--installPath', "`"$targetPath`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', '--quiet', '--norestart', '--nocache')
-          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
-          if ($proc.ExitCode -notin @(0, 3010)) {
-            throw "VS Installer exited with $($proc.ExitCode)."
-          }
-
       - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
         if: steps.cache-libs-tail.outputs.cache-hit != 'true'
         name: Native Tools Command Prompt
@@ -565,6 +565,27 @@ jobs:
         shell: cmd
 
     steps:
+      - name: Ensure Visual Studio 14.44
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          $instances = @(& $vswhere -all -products '*' -format json | ConvertFrom-Json)
+          foreach ($inst in $instances) {
+            $msvcDir = Join-Path $inst.installationPath 'VC\Tools\MSVC'
+            if ((Test-Path $msvcDir) -and (Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' })) {
+              Write-Host "MSVC 14.44 already present at $msvcDir."
+              exit 0
+            }
+          }
+          $targetInst = $instances | Select-Object -First 1
+          $args = @('modify', '--installPath', "`"$($targetInst.installationPath)`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--quiet', '--norestart', '--nocache')
+          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
+          if ($proc.ExitCode -notin @(0, 3010)) {
+            throw "VS Installer exited with $($proc.ExitCode)."
+          }
+
       - name: Clean up preinstalled software
         shell: pwsh
         run: |
@@ -656,40 +677,6 @@ jobs:
             ${{ env.LibrariesPath }}\cache_keys\tde2e
             ${{ env.LibrariesPath }}\cache_keys\tlottie
           key: ${{ runner.OS }}-x64-libs-tail-v1-${{ env.CACHE_KEY }}
-
-      - name: Ensure Visual Studio 14.44 + ATL
-        shell: pwsh
-        run: |
-          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
-          $vswhere = Join-Path $installer 'vswhere.exe'
-          $setup = Join-Path $installer 'setup.exe'
-          $paths = @(& $vswhere -all -products '*' -property installationPath)
-          $targetPath = $null
-          $toolset = $null
-          foreach ($p in $paths) {
-            $msvcDir = Join-Path $p 'VC\Tools\MSVC'
-            if (Test-Path $msvcDir) {
-              $found = Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' } | Sort-Object Name -Descending | Select-Object -First 1
-              if ($found) {
-                $targetPath = $p
-                $toolset = $found
-                break
-              }
-            }
-          }
-          if (-not $targetPath) {
-            $targetPath = @(& $vswhere -latest -products '*' -property installationPath)[0]
-          }
-          $header = if ($toolset) { Join-Path $toolset.FullName 'atlmfc\include\atlbase.h' } else { $null }
-          if ($header -and (Test-Path $header)) {
-            Write-Host "MSVC 14.44 + ATL already present at $($toolset.FullName)."
-            exit 0
-          }
-          $args = @('modify', '--installPath', "`"$targetPath`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', '--quiet', '--norestart', '--nocache')
-          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
-          if ($proc.ExitCode -notin @(0, 3010)) {
-            throw "VS Installer exited with $($proc.ExitCode)."
-          }
 
       - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
         name: Native Tools Command Prompt
