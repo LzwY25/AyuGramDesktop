@@ -700,19 +700,32 @@ void Histories::sendReadRequests() {
 	// AyuGram sendReadMessages
 	const auto &ghost = AyuSettings::ghost(&_owner->session());
 	if (!ghost.sendReadMessages()) {
-		DEBUG_LOG(("[AyuGram] Don't read messages"));
-		_readRequestsTimer.cancel();
-		auto histories = std::vector<not_null<History*>>();
-		histories.reserve(_states.size());
-		for (auto &[history, state] : _states) {
-			state.willReadTill = 0;
-			state.willReadWhen = 0;
-			histories.push_back(history);
+		if (!ghost.sendReadInChannels()) {
+			DEBUG_LOG(("[AyuGram] Don't read messages"));
+			_readRequestsTimer.cancel();
+			auto histories = std::vector<not_null<History*>>();
+			histories.reserve(_states.size());
+			for (auto &[history, state] : _states) {
+				state.willReadTill = 0;
+				state.willReadWhen = 0;
+				histories.push_back(history);
+			}
+			for (const auto history : histories) {
+				checkEmptyState(history);
+			}
+			return;
 		}
-		for (const auto history : histories) {
+		auto suppressed = std::vector<not_null<History*>>();
+		for (auto &[history, state] : _states) {
+			if (!history->peer->isBroadcast()) {
+				state.willReadTill = 0;
+				state.willReadWhen = 0;
+				suppressed.push_back(history);
+			}
+		}
+		for (const auto history : suppressed) {
 			checkEmptyState(history);
 		}
-		return;
 	}
 
 	if (_states.empty()) {

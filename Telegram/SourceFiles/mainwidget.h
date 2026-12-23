@@ -330,6 +330,7 @@ private:
 		QImage &&image);
 
 	void handleHistoryBack();
+	void handleHistoryForward();
 	bool showHistoryInDifferentWindow(
 		PeerId peerId,
 		const SectionShow &params,
@@ -375,6 +376,13 @@ private:
 
 	base::unique_qptr<Window::HistoryHider> _hider;
 	std::vector<std::unique_ptr<StackItem>> _stack;
+	struct ForwardHistoryEntry {
+		PeerId peer;
+		MsgId msgId = ShowAtUnreadMsgId;
+	};
+	QVector<ForwardHistoryEntry> _historyForwardStack;
+	bool _navigatingPeerBack = false;
+	bool _navigatingPeerForward = false;
 
 	int _playerHeight = 0;
 	int _callTopBarHeight = 0;

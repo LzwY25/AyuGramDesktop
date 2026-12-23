@@ -3684,6 +3684,29 @@ Element *ListWidget::strictFindItemByY(int y) const {
 		: nullptr;
 }
 
+Data::MessagePosition ListWidget::currentVisiblePosition() const {
+	if (_items.empty()) {
+		return Data::MessagePosition();
+	}
+	const auto targetY = (_visibleBottom > _visibleTop)
+		? (_visibleTop + (_visibleBottom - _visibleTop) / 2)
+		: _visibleTop;
+	const auto index = findItemIndexByY(targetY);
+	for (auto i = index, count = int(_items.size()); i != count; ++i) {
+		const auto view = _items[i];
+		if (view->data()->isRegular() && !view->data()->isSponsored()) {
+			return view->data()->position();
+		}
+	}
+	for (auto i = index; i > 0;) {
+		const auto view = _items[--i];
+		if (view->data()->isRegular() && !view->data()->isSponsored()) {
+			return view->data()->position();
+		}
+	}
+	return Data::MessagePosition();
+}
+
 auto ListWidget::countScrollState() const -> ScrollTopState {
 	if (_items.empty() || (_itemsKnownTillEnd && atNewestEdge())) {
 		return { Data::MessagePosition(), 0 };

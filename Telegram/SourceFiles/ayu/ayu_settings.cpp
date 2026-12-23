@@ -74,6 +74,12 @@ void GhostModeAccountSettings::setSendReadMessages(bool val) {
 	AyuSettings::save();
 }
 
+void GhostModeAccountSettings::setSendReadInChannels(bool val) {
+	if (_sendReadInChannels.current() == val) return;
+	_sendReadInChannels = val;
+	AyuSettings::save();
+}
+
 void GhostModeAccountSettings::setSendReadStories(bool val) {
 	if (_sendReadStories.current() == val) return;
 	_sendReadStories = val;
@@ -185,6 +191,7 @@ void GhostModeAccountSettings::setSendOfflinePacketAfterOnlineLocked(bool val) {
 void to_json(nlohmann::json &j, const GhostModeAccountSettings &s) {
 	j = nlohmann::json{
 		{"sendReadMessages", s._sendReadMessages.current()},
+		{"sendReadInChannels", s._sendReadInChannels.current()},
 		{"sendReadStories", s._sendReadStories.current()},
 		{"sendOnlinePackets", s._sendOnlinePackets.current()},
 		{"sendUploadProgress", s._sendUploadProgress.current()},
@@ -203,6 +210,7 @@ void to_json(nlohmann::json &j, const GhostModeAccountSettings &s) {
 
 void from_json(const nlohmann::json &j, GhostModeAccountSettings &s) {
 	s._sendReadMessages = j.value("sendReadMessages", true);
+	s._sendReadInChannels = j.value("sendReadInChannels", true);
 	s._sendReadStories = j.value("sendReadStories", true);
 	s._sendOnlinePackets = j.value("sendOnlinePackets", true);
 	s._sendUploadProgress = j.value("sendUploadProgress", true);
@@ -381,6 +389,7 @@ void AyuSettings::load() {
 			p["ghostModeSettings"] = nlohmann::json::object({
 				{"0", {
 					{"sendReadMessages", p.value("sendReadMessages", true)},
+					{"sendReadInChannels", p.value("sendReadInChannels", true)},
 					{"sendReadStories", p.value("sendReadStories", true)},
 					{"sendOnlinePackets", p.value("sendOnlinePackets", true)},
 					{"sendUploadProgress", p.value("sendUploadProgress", true)},

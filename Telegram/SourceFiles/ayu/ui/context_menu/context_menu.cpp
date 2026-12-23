@@ -913,7 +913,9 @@ void AddReadUntilAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
 	}
 
 	const auto &ghost = AyuSettings::ghost(&readItem->history()->session());
-	if (ghost.sendReadMessages()) {
+	if (ghost.sendReadMessages()
+		|| (ghost.sendReadInChannels()
+			&& readItem->history()->peer->isBroadcast())) {
 		return;
 	}
 

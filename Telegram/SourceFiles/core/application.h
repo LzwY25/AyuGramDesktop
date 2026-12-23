@@ -214,6 +214,7 @@ public:
 		Fn<void(not_null<Window::Controller*>)> callback) const;
 
 	// Media view interface.
+	[[nodiscard]] bool isMediaViewShown() const;
 	bool hideMediaView();
 
 	[[nodiscard]] QPoint getPointForCallPanelCenter() const;

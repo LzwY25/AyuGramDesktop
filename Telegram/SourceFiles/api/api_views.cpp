@@ -100,10 +100,12 @@ void ViewsManager::viewsIncrement() {
 		for (const auto &msgId : i->second) {
 			ids.push_back(MTP_int(msgId));
 		}
+		const auto increment = ghost.sendReadMessages()
+			|| (ghost.sendReadInChannels() && i->first->isBroadcast());
 		const auto requestId = _api.request(MTPmessages_GetMessagesViews(
 			i->first->input(),
 			MTP_vector<MTPint>(ids),
-			MTP_bool(ghost.sendReadMessages())
+			MTP_bool(increment)
 		)).done([=](
 				const MTPmessages_MessageViews &result,
 				mtpRequestId requestId) {

@@ -189,11 +189,15 @@ public:
 	StackItemHistory(
 		not_null<History*> history,
 		MsgId msgId,
-		QVector<FullMsgId> replyReturns)
+		QVector<FullMsgId> replyReturns,
+		QVector<FullMsgId> jumpBackStack = {},
+		QVector<FullMsgId> jumpForwardStack = {})
 	: StackItem(history->peer)
 	, history(history)
 	, msgId(msgId)
-	, replyReturns(replyReturns) {
+	, replyReturns(std::move(replyReturns))
+	, jumpBackStack(std::move(jumpBackStack))
+	, jumpForwardStack(std::move(jumpForwardStack)) {
 	}
 
 	StackItemType type() const override {
@@ -203,6 +207,8 @@ public:
 	not_null<History*> history;
 	MsgId msgId;
 	QVector<FullMsgId> replyReturns;
+	QVector<FullMsgId> jumpBackStack;
+	QVector<FullMsgId> jumpForwardStack;
 
 private:
 	rpl::producer<> sectionRemoveRequests() const override {
@@ -1477,6 +1483,13 @@ void MainWidget::showHistory(
 		return;
 	}
 
+	if (peerId
+		&& !_navigatingPeerBack
+		&& !_navigatingPeerForward
+		&& params.way != SectionShow::Way::Backward) {
+		_historyForwardStack.clear();
+	}
+
 	if (peerId && params.activation != anim::activation::background) {
 		Core::App().hideMediaView();
 		_controller->window().activate();
@@ -1849,7 +1862,9 @@ bool MainWidget::saveSectionInStack(
 		_stack.push_back(std::make_unique<StackItemHistory>(
 			history,
 			_history->msgId(),
-			_history->replyReturns()));
+			_history->replyReturns(),
+			_history->jumpBackStack(),
+			_history->jumpForwardStack()));
 	} else {
 		// We pretend that we "saved" the chats list state in stack,
 		// so that we do animate a transition from chats list to a section.
@@ -2362,6 +2377,35 @@ bool MainWidget::showBackFromStack(const SectionShow &params) {
 		return false;
 	}
 
+	_navigatingPeerBack = true;
+	const auto backGuard = gsl::finally([&] {
+		_navigatingPeerBack = false;
+	});
+	if (!_mainSection && _history->peer()) {
+		const auto currentPeer = _history->peer()->id;
+		const auto currentPos = _history->currentJumpPosition();
+		const auto migrated = _history->history()
+			? _history->history()->migrateFrom()
+			: nullptr;
+		const auto currentMsgId = (currentPos.peer == currentPeer)
+			? currentPos.msg
+			: (migrated && currentPos.peer == migrated->peer->id)
+			? -currentPos.msg
+			: ShowAtUnreadMsgId;
+		constexpr auto kMaxForwardStackSize = 64;
+		if (_historyForwardStack.isEmpty()
+			|| _historyForwardStack.back().peer != currentPeer
+			|| _historyForwardStack.back().msgId != currentMsgId) {
+			if (_historyForwardStack.size() >= kMaxForwardStackSize) {
+				_historyForwardStack.erase(_historyForwardStack.begin());
+			}
+			_historyForwardStack.push_back({
+				.peer = currentPeer,
+				.msgId = currentMsgId,
+			});
+		}
+	}
+
 	if (_stack.empty()) {
 		if (_dialogs) {
 			_controller->clearSectionStack(params);
@@ -2393,6 +2437,10 @@ bool MainWidget::showBackFromStack(const SectionShow &params) {
 		_history->setReplyReturns(
 			historyItem->peer()->id,
 			std::move(historyItem->replyReturns));
+		_history->setJumpHistory(
+			historyItem->peer()->id,
+			std::move(historyItem->jumpBackStack),
+			std::move(historyItem->jumpForwardStack));
 	} else if (item->type() == SectionStackItem) {
 		auto sectionItem = static_cast<StackItemSection*>(item.get());
 		showNewSection(
@@ -3106,6 +3154,12 @@ bool MainWidget::eventFilter(QObject *o, QEvent *e) {
 					handleHistoryBack();
 				}
 				return true;
+			} else if (event->button() == Qt::ForwardButton) {
+				if (!Core::App().isMediaViewShown()
+					&& !_controller->window().isLayerShown()) {
+					handleHistoryForward();
+				}
+				return true;
 			}
 		}
 	} else if (e->type() == QEvent::Wheel) {
@@ -3130,6 +3184,9 @@ void MainWidget::handleAdaptiveLayoutUpdate() {
 
 void MainWidget::handleHistoryBack() {
 	if (_mainSection && _mainSection->showBackInternal()) {
+		return;
+	}
+	if (!_mainSection && _history->showJumpBack()) {
 		return;
 	}
 	const auto openedFolder = _controller->openedFolder().current();
@@ -3159,6 +3216,39 @@ void MainWidget::handleHistoryBack() {
 	} else {
 		_controller->closeFolder();
 	}
+}
+
+void MainWidget::handleHistoryForward() {
+	if (_mainSection && _mainSection->showForwardInternal()) {
+		return;
+	}
+	if (!_mainSection && _history->showJumpForward()) {
+		return;
+	}
+	if (_mainSection || _historyForwardStack.isEmpty()) {
+		return;
+	}
+	const auto currentPeer = _history->peer() ? _history->peer()->id : PeerId();
+	auto entry = ForwardHistoryEntry();
+	while (!_historyForwardStack.isEmpty()) {
+		const auto candidate = _historyForwardStack.back();
+		_historyForwardStack.pop_back();
+		if (candidate.peer && candidate.peer != currentPeer) {
+			entry = candidate;
+			break;
+		}
+	}
+	if (!entry.peer) {
+		return;
+	}
+	_navigatingPeerForward = true;
+	const auto guard = gsl::finally([&] {
+		_navigatingPeerForward = false;
+	});
+	_controller->showPeerHistory(
+		entry.peer,
+		SectionShow(SectionShow::Way::Forward),
+		entry.msgId);
 }
 
 void MainWidget::updateWindowAdaptiveLayout() {

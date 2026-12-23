@@ -87,6 +87,7 @@ public:
 	GhostModeAccountSettings();
 
 	[[nodiscard]] bool sendReadMessages() const { return _sendReadMessages.current(); }
+	[[nodiscard]] bool sendReadInChannels() const { return _sendReadInChannels.current(); }
 	[[nodiscard]] bool sendReadStories() const { return _sendReadStories.current(); }
 	[[nodiscard]] bool sendOnlinePackets() const { return _sendOnlinePackets.current(); }
 	[[nodiscard]] bool sendUploadProgress() const { return _sendUploadProgress.current(); }
@@ -106,6 +107,7 @@ public:
 	[[nodiscard]] bool sendOfflinePacketAfterOnlineLocked() const { return _sendOfflinePacketAfterOnlineLocked.current(); }
 
 	void setSendReadMessages(bool val);
+	void setSendReadInChannels(bool val);
 	void setSendReadStories(bool val);
 	void setSendOnlinePackets(bool val);
 	void setSendUploadProgress(bool val);
@@ -124,6 +126,8 @@ public:
 
 	[[nodiscard]] rpl::producer<bool> sendReadMessagesValue() const { return _sendReadMessages.value(); }
 	[[nodiscard]] rpl::producer<bool> sendReadMessagesChanges() const { return _sendReadMessages.changes(); }
+	[[nodiscard]] rpl::producer<bool> sendReadInChannelsValue() const { return _sendReadInChannels.value(); }
+	[[nodiscard]] rpl::producer<bool> sendReadInChannelsChanges() const { return _sendReadInChannels.changes(); }
 	[[nodiscard]] rpl::producer<bool> sendReadStoriesValue() const { return _sendReadStories.value(); }
 	[[nodiscard]] rpl::producer<bool> sendReadStoriesChanges() const { return _sendReadStories.changes(); }
 	[[nodiscard]] rpl::producer<bool> sendOnlinePacketsValue() const { return _sendOnlinePackets.value(); }
@@ -161,6 +165,7 @@ private:
 	friend class AyuSettings;
 
 	rpl::variable<bool> _sendReadMessages = true;
+	rpl::variable<bool> _sendReadInChannels = true;
 	rpl::variable<bool> _sendReadStories = true;
 	rpl::variable<bool> _sendOnlinePackets = true;
 	rpl::variable<bool> _sendUploadProgress = true;

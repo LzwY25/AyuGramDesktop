@@ -717,11 +717,15 @@ bool Application::isActiveForTrayMenu() const {
 	});
 }
 
-bool Application::hideMediaView() {
-	if (_mediaView
+bool Application::isMediaViewShown() const {
+	return _mediaView
 		&& _mediaView->isFullScreen()
 		&& !_mediaView->isMinimized()
-		&& !_mediaView->isHidden()) {
+		&& !_mediaView->isHidden();
+}
+
+bool Application::hideMediaView() {
+	if (isMediaViewShown()) {
 		_mediaView->close();
 		return true;
 	}

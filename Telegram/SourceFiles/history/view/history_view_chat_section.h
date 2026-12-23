@@ -134,6 +134,8 @@ public:
 	bool showInternal(
 		not_null<Window::SectionMemento*> memento,
 		const Window::SectionShow &params) override;
+	bool showBackInternal() override;
+	bool showForwardInternal() override;
 	bool sameTypeAs(not_null<Window::SectionMemento*> memento) override;
 	std::shared_ptr<Window::SectionMemento> createMemento() override;
 	bool showMessage(
@@ -622,6 +624,11 @@ private:
 	History *_supportPreloadHistory = nullptr;
 	int _supportPreloadRequest = 0;
 
+	[[nodiscard]] Data::MessagePosition currentJumpPosition() const;
+	QVector<Data::MessagePosition> _jumpBackStack;
+	QVector<Data::MessagePosition> _jumpForwardStack;
+	bool _navigatingJumpHistory = false;
+
 	std::unique_ptr<HistoryView::SelfForwardsTagger> _selfForwardsTagger;
 
 };
@@ -672,6 +679,23 @@ public:
 		return _replyReturns;
 	}
 
+	void setJumpHistory(
+			const QVector<Data::MessagePosition> &backStack,
+			const QVector<Data::MessagePosition> &forwardStack) {
+		_hasJumpHistory = true;
+		_jumpBackStack = backStack;
+		_jumpForwardStack = forwardStack;
+	}
+	[[nodiscard]] bool hasJumpHistory() const {
+		return _hasJumpHistory;
+	}
+	[[nodiscard]] const QVector<Data::MessagePosition> &jumpBackStack() const {
+		return _jumpBackStack;
+	}
+	[[nodiscard]] const QVector<Data::MessagePosition> &jumpForwardStack() const {
+		return _jumpForwardStack;
+	}
+
 	void setOriginId(FullMsgId id) {
 		_originId = id;
 	}
@@ -710,6 +734,9 @@ private:
 	ListMemento _list;
 	std::shared_ptr<Data::RepliesList> _replies;
 	QVector<FullMsgId> _replyReturns;
+	bool _hasJumpHistory = false;
+	QVector<Data::MessagePosition> _jumpBackStack;
+	QVector<Data::MessagePosition> _jumpForwardStack;
 	FullMsgId _originId;
 	bool _activateChooseForReport = false;
 	bool _sendBotStart = false;

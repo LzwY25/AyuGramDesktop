@@ -153,6 +153,9 @@ public:
 	virtual bool showBackInternal() {
 		return false;
 	}
+	virtual bool showForwardInternal() {
+		return false;
+	}
 	virtual bool sameTypeAs(not_null<SectionMemento*> memento) {
 		return false;
 	}

@@ -3785,10 +3785,62 @@ void ChatWidget::showAtPosition(
 	showAtPosition(position, originItemId, {});
 }
 
+Data::MessagePosition ChatWidget::currentJumpPosition() const {
+	if (_inner) {
+		if (const auto pos = _inner->currentVisiblePosition()) {
+			return pos;
+		}
+	}
+	if (_lastShownAt
+		&& (IsServerMsgId(_lastShownAt.msg)
+			|| IsClientMsgId(_lastShownAt.msg))) {
+		if (const auto item = session().data().message(_lastShownAt)) {
+			return item->position();
+		}
+		return Data::MessagePosition{
+			.fullId = _lastShownAt,
+			.date = TimeId(0),
+		};
+	}
+	return Data::MessagePosition();
+}
+
 void ChatWidget::showAtPosition(
 		Data::MessagePosition position,
 		FullMsgId originItemId,
 		const Window::SectionShow &params) {
+	if (!_navigatingJumpHistory
+		&& position != Data::UnreadMessagePosition
+		&& position != Data::MaxMessagePosition
+		&& position != Data::MinMessagePosition
+		&& position.fullId
+		&& (IsServerMsgId(position.fullId.msg)
+			|| IsClientMsgId(position.fullId.msg))) {
+		auto fromPos = Data::MessagePosition();
+		if (originItemId) {
+			if (const auto item = session().data().message(originItemId)) {
+				fromPos = item->position();
+			} else {
+				fromPos = Data::MessagePosition{
+					.fullId = originItemId,
+					.date = TimeId(0),
+				};
+			}
+		} else if (_loaded) {
+			fromPos = currentJumpPosition();
+		}
+		if (fromPos && fromPos.fullId != position.fullId) {
+			constexpr auto kMaxJumpStackSize = 64;
+			if (_jumpBackStack.isEmpty()
+				|| _jumpBackStack.back().fullId != fromPos.fullId) {
+				if (_jumpBackStack.size() >= kMaxJumpStackSize) {
+					_jumpBackStack.erase(_jumpBackStack.begin());
+				}
+				_jumpBackStack.push_back(fromPos);
+			}
+			_jumpForwardStack.clear();
+		}
+	}
 	_lastShownAt = position.fullId;
 	controller()->setActiveChatEntry(activeChat());
 	const auto ignore = _repliesRootId
@@ -3797,6 +3849,76 @@ void ChatWidget::showAtPosition(
 		position,
 		params,
 		_cornerButtons.doneJumpFrom(position.fullId, originItemId, ignore));
+}
+
+bool ChatWidget::showBackInternal() {
+	if (_jumpBackStack.isEmpty()) {
+		return false;
+	}
+	const auto current = currentJumpPosition();
+	auto target = Data::MessagePosition();
+	while (!_jumpBackStack.isEmpty()) {
+		const auto candidate = _jumpBackStack.back();
+		_jumpBackStack.pop_back();
+		if (candidate && candidate.fullId != current.fullId) {
+			target = candidate;
+			break;
+		}
+	}
+	if (!target) {
+		return false;
+	}
+	constexpr auto kMaxJumpStackSize = 64;
+	if (current
+		&& current.fullId != target.fullId
+		&& (_jumpForwardStack.isEmpty()
+			|| _jumpForwardStack.back().fullId != current.fullId)) {
+		if (_jumpForwardStack.size() >= kMaxJumpStackSize) {
+			_jumpForwardStack.erase(_jumpForwardStack.begin());
+		}
+		_jumpForwardStack.push_back(current);
+	}
+	_navigatingJumpHistory = true;
+	const auto guard = gsl::finally([&] {
+		_navigatingJumpHistory = false;
+	});
+	showAtPosition(target, FullMsgId());
+	return true;
+}
+
+bool ChatWidget::showForwardInternal() {
+	if (_jumpForwardStack.isEmpty()) {
+		return false;
+	}
+	const auto current = currentJumpPosition();
+	auto target = Data::MessagePosition();
+	while (!_jumpForwardStack.isEmpty()) {
+		const auto candidate = _jumpForwardStack.back();
+		_jumpForwardStack.pop_back();
+		if (candidate && candidate.fullId != current.fullId) {
+			target = candidate;
+			break;
+		}
+	}
+	if (!target) {
+		return false;
+	}
+	constexpr auto kMaxJumpStackSize = 64;
+	if (current
+		&& current.fullId != target.fullId
+		&& (_jumpBackStack.isEmpty()
+			|| _jumpBackStack.back().fullId != current.fullId)) {
+		if (_jumpBackStack.size() >= kMaxJumpStackSize) {
+			_jumpBackStack.erase(_jumpBackStack.begin());
+		}
+		_jumpBackStack.push_back(current);
+	}
+	_navigatingJumpHistory = true;
+	const auto guard = gsl::finally([&] {
+		_navigatingJumpHistory = false;
+	});
+	showAtPosition(target, FullMsgId());
+	return true;
 }
 
 void ChatWidget::updateAdaptiveLayout() {
@@ -4135,6 +4257,7 @@ void ChatWidget::saveHistoryScrollState(const ListMemento &state) {
 void ChatWidget::saveState(not_null<ChatMemento*> memento) {
 	memento->setReplies(_replies);
 	memento->setReplyReturns(_cornerButtons.replyReturns());
+	memento->setJumpHistory(_jumpBackStack, _jumpForwardStack);
 	_inner->saveState(memento->list());
 	saveHistoryScrollState(*memento->list());
 }
@@ -4284,6 +4407,10 @@ void ChatWidget::restoreState(not_null<ChatMemento*> memento) {
 		refreshReplies();
 	}
 	_cornerButtons.setReplyReturns(memento->replyReturns());
+	if (memento->hasJumpHistory()) {
+		_jumpBackStack = memento->jumpBackStack();
+		_jumpForwardStack = memento->jumpForwardStack();
+	}
 
 	// Custom initial scroll for post comments, from "Discussion started".
 	if (!memento->highlightId()

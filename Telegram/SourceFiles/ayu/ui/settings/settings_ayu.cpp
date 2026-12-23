@@ -321,6 +321,7 @@ void BuildGhostEssentials(SectionBuilder &builder) {
 				auto &src = AyuSettings::ghost(userId);
 				auto &dst = AyuSettings::ghost(0);
 				dst.setSendReadMessages(src.sendReadMessages());
+				dst.setSendReadInChannels(src.sendReadInChannels());
 				dst.setSendReadStories(src.sendReadStories());
 				dst.setSendOnlinePackets(src.sendOnlinePackets());
 				dst.setSendUploadProgress(src.sendUploadProgress());
@@ -466,6 +467,37 @@ void BuildGhostEssentials(SectionBuilder &builder) {
 				container->lifetime());
 			AddSkip(container);
 			AddDividerText(container, tr::ayu_MarkReadAfterActionDescription());
+
+			AddSkip(container);
+			const auto readChannelsButton = AddButtonWithIcon(
+				container,
+				rpl::single(u"Always read channels"_q),
+				st::settingsButtonNoIcon
+			);
+			if (wctx.highlights) {
+				wctx.highlights->push_back(std::make_pair(
+					u"ayu/sendReadInChannels"_q,
+					HighlightEntry{ readChannelsButton.get(), {} }));
+			}
+			readChannelsButton->toggleOn(
+				state->selectedUserId.value()
+				| rpl::map([](uint64 id) {
+					return AyuSettings::ghost(id).sendReadInChannelsValue();
+				}) | rpl::flatten_latest()
+			)->toggledValue(
+			) | rpl::filter(
+				[=](bool enabled) {
+					return enabled != AyuSettings::ghost(state->selectedUserId.current()).sendReadInChannels();
+				}
+			) | on_next(
+				[=](bool enabled) {
+					AyuSettings::ghost(state->selectedUserId.current()).setSendReadInChannels(enabled);
+				},
+				container->lifetime());
+			AddSkip(container);
+			AddDividerText(
+				container,
+				rpl::single(u"Automatically sync read status for channels even when Ghost Mode is enabled."_q));
 
 			AddSkip(container);
 			const auto scheduleButton = AddButtonWithIcon(
@@ -614,6 +646,11 @@ void BuildGhostEssentials(SectionBuilder &builder) {
 			sctx.entries->push_back({
 				.id = u"ayu/markReadAfterAction"_q,
 				.title = tr::ayu_MarkReadAfterAction(tr::now),
+				.section = sctx.sectionId,
+			});
+			sctx.entries->push_back({
+				.id = u"ayu/sendReadInChannels"_q,
+				.title = u"Always read channels"_q,
 				.section = sctx.sectionId,
 			});
 			sctx.entries->push_back({

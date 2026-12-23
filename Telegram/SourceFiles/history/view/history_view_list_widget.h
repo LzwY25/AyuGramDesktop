@@ -347,6 +347,7 @@ public:
 
 	void saveState(not_null<ListMemento*> memento);
 	void restoreState(not_null<ListMemento*> memento);
+	[[nodiscard]] Data::MessagePosition currentVisiblePosition() const;
 	std::optional<int> scrollTopForPosition(
 		Data::MessagePosition position) const;
 	Element *viewByPosition(Data::MessagePosition position) const;

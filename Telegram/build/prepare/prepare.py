@@ -395,6 +395,9 @@ def runStages():
         checkResult = 'Forced' if len(onlyStages) > 0 else checkCacheKey(stage)
         if checkResult == 'Good':
             print('SKIPPING')
+            if os.environ.get('PREPARE_STOP_AFTER') == stage['name']:
+                print('Stopping after stage: ' + stage['name'])
+                break
             continue
         elif checkResult == 'NotFound':
             print('NOT FOUND, ', end='')
@@ -435,6 +438,9 @@ def runStages():
             print(prefix + ': FAILED')
             finish(1)
         writeCacheKey(stage)
+        if os.environ.get('PREPARE_STOP_AFTER') == stage['name']:
+            print('Stopping after stage: ' + stage['name'])
+            break
 
 if customRunCommand:
     os.chdir(executePath)

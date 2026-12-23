@@ -2957,6 +2957,156 @@ void HistoryWidget::setReplyReturns(
 	_cornerButtons.setReplyReturns(std::move(replyReturns));
 }
 
+FullMsgId HistoryWidget::currentJumpPosition() const {
+	if (!_history || !_peer) {
+		return FullMsgId();
+	}
+	if (_delayedShowAtRequest && _delayedShowAtMsgId != -1) {
+		if (_migrated && IsServerMsgId(-_delayedShowAtMsgId)) {
+			return FullMsgId(_migrated->peer->id, -_delayedShowAtMsgId);
+		} else if (IsServerMsgId(_delayedShowAtMsgId)
+			|| IsClientMsgId(_delayedShowAtMsgId)) {
+			return FullMsgId(_peer->id, _delayedShowAtMsgId);
+		}
+	}
+	if (_scrollToAnimation.animating()) {
+		if (_migrated && IsServerMsgId(-_showAtMsgId)) {
+			return FullMsgId(_migrated->peer->id, -_showAtMsgId);
+		} else if (IsServerMsgId(_showAtMsgId)
+			|| IsClientMsgId(_showAtMsgId)) {
+			return FullMsgId(_peer->id, _showAtMsgId);
+		}
+	}
+	if (_list && _historyInited) {
+		const auto centerY = _scroll->scrollTop() + (_scroll->height() / 2);
+		if (const auto view = _list->findViewForPinnedTracking(centerY).first;
+			view && view->data()->isRegular()) {
+			return view->data()->fullId();
+		}
+		if (const auto view = _list->findViewForPinnedTracking(_scroll->scrollTop()).first;
+			view && view->data()->isRegular()) {
+			return view->data()->fullId();
+		}
+		if (_history->scrollTopItem
+			&& _history->scrollTopItem->data()->isRegular()) {
+			return _history->scrollTopItem->data()->fullId();
+		}
+		if (_migrated
+			&& _migrated->scrollTopItem
+			&& _migrated->scrollTopItem->data()->isRegular()) {
+			return _migrated->scrollTopItem->data()->fullId();
+		}
+	}
+	if (_migrated && IsServerMsgId(-_showAtMsgId)) {
+		return FullMsgId(_migrated->peer->id, -_showAtMsgId);
+	} else if (IsServerMsgId(_showAtMsgId) || IsClientMsgId(_showAtMsgId)) {
+		return FullMsgId(_peer->id, _showAtMsgId);
+	} else if (const auto last = _history->lastServerMessage()) {
+		return last->fullId();
+	}
+	return FullMsgId();
+}
+
+QVector<FullMsgId> HistoryWidget::jumpBackStack() const {
+	return _jumpBackStack;
+}
+
+QVector<FullMsgId> HistoryWidget::jumpForwardStack() const {
+	return _jumpForwardStack;
+}
+
+void HistoryWidget::setJumpHistory(
+		PeerId peer,
+		QVector<FullMsgId> backStack,
+		QVector<FullMsgId> forwardStack) {
+	if (!_peer || _peer->id != peer) {
+		return;
+	}
+	_jumpBackStack = std::move(backStack);
+	_jumpForwardStack = std::move(forwardStack);
+}
+
+bool HistoryWidget::showJumpBack() {
+	if (!_history || !_peer || _jumpBackStack.isEmpty()) {
+		return false;
+	}
+	const auto current = currentJumpPosition();
+	auto target = FullMsgId();
+	while (!_jumpBackStack.isEmpty()) {
+		const auto candidate = _jumpBackStack.back();
+		_jumpBackStack.pop_back();
+		if (candidate && candidate != current) {
+			target = candidate;
+			break;
+		}
+	}
+	if (!target) {
+		return false;
+	}
+	constexpr auto kMaxJumpStackSize = 64;
+	if (current
+		&& current != target
+		&& (_jumpForwardStack.isEmpty()
+			|| _jumpForwardStack.back() != current)) {
+		if (_jumpForwardStack.size() >= kMaxJumpStackSize) {
+			_jumpForwardStack.erase(_jumpForwardStack.begin());
+		}
+		_jumpForwardStack.push_back(current);
+	}
+	_navigatingJumpHistory = true;
+	const auto guard = gsl::finally([&] {
+		_navigatingJumpHistory = false;
+	});
+	if (target.peer == _peer->id) {
+		showHistory(_peer->id, target.msg);
+	} else if (_migrated && target.peer == _migrated->peer->id) {
+		showHistory(_peer->id, -target.msg);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+bool HistoryWidget::showJumpForward() {
+	if (!_history || !_peer || _jumpForwardStack.isEmpty()) {
+		return false;
+	}
+	const auto current = currentJumpPosition();
+	auto target = FullMsgId();
+	while (!_jumpForwardStack.isEmpty()) {
+		const auto candidate = _jumpForwardStack.back();
+		_jumpForwardStack.pop_back();
+		if (candidate && candidate != current) {
+			target = candidate;
+			break;
+		}
+	}
+	if (!target) {
+		return false;
+	}
+	constexpr auto kMaxJumpStackSize = 64;
+	if (current
+		&& current != target
+		&& (_jumpBackStack.isEmpty() || _jumpBackStack.back() != current)) {
+		if (_jumpBackStack.size() >= kMaxJumpStackSize) {
+			_jumpBackStack.erase(_jumpBackStack.begin());
+		}
+		_jumpBackStack.push_back(current);
+	}
+	_navigatingJumpHistory = true;
+	const auto guard = gsl::finally([&] {
+		_navigatingJumpHistory = false;
+	});
+	if (target.peer == _peer->id) {
+		showHistory(_peer->id, target.msg);
+	} else if (_migrated && target.peer == _migrated->peer->id) {
+		showHistory(_peer->id, -target.msg);
+	} else {
+		return false;
+	}
+	return true;
+}
+
 void HistoryWidget::fastShowAtEnd(not_null<History*> history) {
 	if (_history != history) {
 		return;
@@ -3205,6 +3355,39 @@ void HistoryWidget::showHistory(
 				}
 				return;
 			}
+			if (!_navigatingJumpHistory) {
+				const auto targetId = (_migrated && IsServerMsgId(-showAtMsgId))
+					? FullMsgId(_migrated->peer->id, -showAtMsgId)
+					: (IsServerMsgId(showAtMsgId) || IsClientMsgId(showAtMsgId))
+					? FullMsgId(_peer->id, showAtMsgId)
+					: FullMsgId();
+				if (targetId) {
+					auto fromId = FullMsgId();
+					using OriginMessage = Window::SectionShow::OriginMessage;
+					if (const auto origin = std::get_if<OriginMessage>(
+							&params.origin)) {
+						if (origin->id.peer == _peer->id
+							|| (_migrated
+								&& origin->id.peer == _migrated->peer->id)) {
+							fromId = origin->id;
+						}
+					}
+					if (!fromId) {
+						fromId = currentJumpPosition();
+					}
+					if (fromId && fromId != targetId) {
+						constexpr auto kMaxJumpStackSize = 64;
+						if (_jumpBackStack.isEmpty()
+							|| _jumpBackStack.back() != fromId) {
+							if (_jumpBackStack.size() >= kMaxJumpStackSize) {
+								_jumpBackStack.erase(_jumpBackStack.begin());
+							}
+							_jumpBackStack.push_back(fromId);
+						}
+						_jumpForwardStack.clear();
+					}
+				}
+			}
 			if (!IsServerMsgId(showAtMsgId)
 				&& !IsClientMsgId(showAtMsgId)
 				&& !IsServerMsgId(-showAtMsgId)) {
@@ -3294,6 +3477,8 @@ void HistoryWidget::showHistory(
 	}
 
 	_cornerButtons.clearReplyReturns();
+	_jumpBackStack.clear();
+	_jumpForwardStack.clear();
 	if (_history) {
 		if (Ui::InFocusChain(this)) {
 			// Removing focus from list clears selected and updates top bar.

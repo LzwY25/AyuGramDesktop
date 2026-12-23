@@ -776,12 +776,15 @@ void MainMenu::setupMenu() {
 			{
 				auto &ghost = AyuSettings::ghost(&controller->session());
 				const auto prev = ghost.sendReadMessages();
+				const auto prevChannels = ghost.sendReadInChannels();
 				ghost.setSendReadMessages(false);
+				ghost.setSendReadInChannels(false);
 
 				const auto chats = controller->session().data().chatsList();
 				MarkAsReadChatList(chats);
 
 				ghost.setSendReadMessages(prev);
+				ghost.setSendReadInChannels(prevChannels);
 			});
 		}
 

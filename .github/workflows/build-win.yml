@@ -1,0 +1,742 @@
+# Custom Windows x64 Release build workflow for free GitHub-hosted runners.
+# Splits dependency preparation across staged jobs (deps-base -> deps-qt ->
+# deps-heavy -> build-win64) with explicit cache saves so cold builds stay
+# well within GitHub Actions' 6-hour per-job timeout and 10 GB cache budget.
+
+name: Build Windows x64 (Custom)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'custom/**'
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '!docs/building-win.md'
+
+concurrency:
+  group: build-win64-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PREPARE_PATH: Telegram/build/prepare/prepare.py
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+
+  deps-base:
+    name: Prepare Deps (1/3 Base & ThirdParty)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Compute cache key & SDK
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" "$DOCPATH" | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+          echo "$(sha256sum "$TBUILD/$REPO_NAME/$PREPARE_PATH" | awk '{ print $1 }')" > CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+      - name: Restore ThirdParty cache
+        id: cache-third-party
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-x64-third-party-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-third-party-
+
+      - name: Restore Base Libraries cache
+        id: cache-libs-base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\tg_owt
+            !${{ env.LibrariesPath }}\ada
+            !${{ env.LibrariesPath }}\tde2e
+            !${{ env.LibrariesPath }}\tlottie
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\cache_keys\tg_owt
+            !${{ env.LibrariesPath }}\cache_keys\ada
+            !${{ env.LibrariesPath }}\cache_keys\tde2e
+            !${{ env.LibrariesPath }}\cache_keys\tlottie
+          key: ${{ runner.OS }}-x64-libs-base-v1-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-libs-base-v1-
+
+      - name: Clean up preinstalled software
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Configure git & CMake debug flag
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
+          git config --global user.email "builder@example.com"
+          git config --global user.name "Builder"
+
+      - name: Ensure Visual Studio 14.44 + ATL
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          $paths = @(& $vswhere -all -products '*' -property installationPath)
+          $targetPath = $null
+          $toolset = $null
+          foreach ($p in $paths) {
+            $msvcDir = Join-Path $p 'VC\Tools\MSVC'
+            if (Test-Path $msvcDir) {
+              $found = Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' } | Sort-Object Name -Descending | Select-Object -First 1
+              if ($found) {
+                $targetPath = $p
+                $toolset = $found
+                break
+              }
+            }
+          }
+          if (-not $targetPath) {
+            $targetPath = @(& $vswhere -latest -products '*' -property installationPath)[0]
+          }
+          $header = if ($toolset) { Join-Path $toolset.FullName 'atlmfc\include\atlbase.h' } else { $null }
+          if ($header -and (Test-Path $header)) {
+            Write-Host "MSVC 14.44 + ATL already present at $($toolset.FullName)."
+            exit 0
+          }
+          $args = @('modify', '--installPath', "`"$targetPath`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', '--quiet', '--norestart', '--nocache')
+          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
+          if ($proc.ExitCode -notin @(0, 3010)) {
+            throw "VS Installer exited with $($proc.ExitCode)."
+          }
+
+      - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
+        name: Native Tools Command Prompt
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: NuGet sources
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: Build ThirdParty & Base Libraries (through tg_angle)
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
+        env:
+          PREPARE_STOP_AFTER: tg_angle
+        run: |
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
+
+      - name: Prune Base Libraries intermediates
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs-base.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          find "$LibrariesPath" '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' ')' -type f ')' -o -empty ')' -delete
+          for key in "$LibrariesPath"/cache_keys/*; do
+            [ -f "$key" ] || continue
+            name="$(basename "$key")"
+            mkdir -p "$LibrariesPath/$name"
+            touch "$LibrariesPath/$name/.cached"
+          done
+
+      - name: Save ThirdParty cache
+        if: steps.cache-third-party.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ steps.cache-third-party.outputs.cache-primary-key }}
+
+      - name: Save Base Libraries cache
+        if: steps.cache-libs-base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\tg_owt
+            !${{ env.LibrariesPath }}\ada
+            !${{ env.LibrariesPath }}\tde2e
+            !${{ env.LibrariesPath }}\tlottie
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\cache_keys\tg_owt
+            !${{ env.LibrariesPath }}\cache_keys\ada
+            !${{ env.LibrariesPath }}\cache_keys\tde2e
+            !${{ env.LibrariesPath }}\cache_keys\tlottie
+          key: ${{ steps.cache-libs-base.outputs.cache-primary-key }}
+
+  deps-qt:
+    name: Prepare Deps (2/3 Qt)
+    needs: deps-base
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Compute cache key & SDK
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" "$DOCPATH" | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+          echo "$(sha256sum "$TBUILD/$REPO_NAME/$PREPARE_PATH" | awk '{ print $1 }')" > CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+      - name: Check Qt cache
+        id: cache-qt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-qt-v1-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-qt-v1-
+
+      - name: Clean up preinstalled software
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Restore ThirdParty cache
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-x64-third-party-${{ env.CACHE_KEY }}
+
+      - name: Restore Base Libraries cache
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\tg_owt
+            !${{ env.LibrariesPath }}\ada
+            !${{ env.LibrariesPath }}\tde2e
+            !${{ env.LibrariesPath }}\tlottie
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\cache_keys\tg_owt
+            !${{ env.LibrariesPath }}\cache_keys\ada
+            !${{ env.LibrariesPath }}\cache_keys\tde2e
+            !${{ env.LibrariesPath }}\cache_keys\tlottie
+          key: ${{ runner.OS }}-x64-libs-base-v1-${{ env.CACHE_KEY }}
+
+      - name: Configure git & CMake debug flag
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
+          git config --global user.email "builder@example.com"
+          git config --global user.name "Builder"
+
+      - name: Ensure Visual Studio 14.44 + ATL
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          $paths = @(& $vswhere -all -products '*' -property installationPath)
+          $targetPath = $null
+          $toolset = $null
+          foreach ($p in $paths) {
+            $msvcDir = Join-Path $p 'VC\Tools\MSVC'
+            if (Test-Path $msvcDir) {
+              $found = Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' } | Sort-Object Name -Descending | Select-Object -First 1
+              if ($found) {
+                $targetPath = $p
+                $toolset = $found
+                break
+              }
+            }
+          }
+          if (-not $targetPath) {
+            $targetPath = @(& $vswhere -latest -products '*' -property installationPath)[0]
+          }
+          $header = if ($toolset) { Join-Path $toolset.FullName 'atlmfc\include\atlbase.h' } else { $null }
+          if ($header -and (Test-Path $header)) {
+            Write-Host "MSVC 14.44 + ATL already present at $($toolset.FullName)."
+            exit 0
+          }
+          $args = @('modify', '--installPath', "`"$targetPath`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', '--quiet', '--norestart', '--nocache')
+          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
+          if ($proc.ExitCode -notin @(0, 3010)) {
+            throw "VS Installer exited with $($proc.ExitCode)."
+          }
+
+      - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        name: Native Tools Command Prompt
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: Build Qt
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        env:
+          PREPARE_STOP_AFTER: qt_5.15.19
+        run: |
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
+
+      - name: Prune Qt build tree
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          for d in "$LibrariesPath"/qt_*; do
+            [ -d "$d" ] || continue
+            find "$d" '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' ')' -type f ')' -o -empty ')' -delete
+            mkdir -p "$d"
+            touch "$d/.cached"
+          done
+
+      - name: Save Qt cache
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ steps.cache-qt.outputs.cache-primary-key }}
+
+  deps-heavy:
+    name: Prepare Deps (3/3 tg_owt, ada, tde2e, tlottie)
+    needs: [deps-base, deps-qt]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Compute cache key & SDK
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" "$DOCPATH" | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+          echo "$(sha256sum "$TBUILD/$REPO_NAME/$PREPARE_PATH" | awk '{ print $1 }')" > CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+      - name: Check Tail Libraries cache
+        id: cache-libs-tail
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\tg_owt
+            ${{ env.LibrariesPath }}\ada
+            ${{ env.LibrariesPath }}\tde2e
+            ${{ env.LibrariesPath }}\tlottie
+            ${{ env.LibrariesPath }}\cache_keys\tg_owt
+            ${{ env.LibrariesPath }}\cache_keys\ada
+            ${{ env.LibrariesPath }}\cache_keys\tde2e
+            ${{ env.LibrariesPath }}\cache_keys\tlottie
+          key: ${{ runner.OS }}-x64-libs-tail-v1-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-libs-tail-v1-
+
+      - name: Clean up preinstalled software
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Restore ThirdParty cache
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-x64-third-party-${{ env.CACHE_KEY }}
+
+      - name: Restore Base Libraries cache
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\tg_owt
+            !${{ env.LibrariesPath }}\ada
+            !${{ env.LibrariesPath }}\tde2e
+            !${{ env.LibrariesPath }}\tlottie
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\cache_keys\tg_owt
+            !${{ env.LibrariesPath }}\cache_keys\ada
+            !${{ env.LibrariesPath }}\cache_keys\tde2e
+            !${{ env.LibrariesPath }}\cache_keys\tlottie
+          key: ${{ runner.OS }}-x64-libs-base-v1-${{ env.CACHE_KEY }}
+
+      - name: Restore Qt cache
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-qt-v1-${{ env.CACHE_KEY }}
+
+      - name: Configure git & CMake debug flag
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
+          git config --global user.email "builder@example.com"
+          git config --global user.name "Builder"
+
+      - name: Ensure Visual Studio 14.44 + ATL
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          $paths = @(& $vswhere -all -products '*' -property installationPath)
+          $targetPath = $null
+          $toolset = $null
+          foreach ($p in $paths) {
+            $msvcDir = Join-Path $p 'VC\Tools\MSVC'
+            if (Test-Path $msvcDir) {
+              $found = Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' } | Sort-Object Name -Descending | Select-Object -First 1
+              if ($found) {
+                $targetPath = $p
+                $toolset = $found
+                break
+              }
+            }
+          }
+          if (-not $targetPath) {
+            $targetPath = @(& $vswhere -latest -products '*' -property installationPath)[0]
+          }
+          $header = if ($toolset) { Join-Path $toolset.FullName 'atlmfc\include\atlbase.h' } else { $null }
+          if ($header -and (Test-Path $header)) {
+            Write-Host "MSVC 14.44 + ATL already present at $($toolset.FullName)."
+            exit 0
+          }
+          $args = @('modify', '--installPath', "`"$targetPath`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', '--quiet', '--norestart', '--nocache')
+          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
+          if ($proc.ExitCode -notin @(0, 3010)) {
+            throw "VS Installer exited with $($proc.ExitCode)."
+          }
+
+      - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        name: Native Tools Command Prompt
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: Build remaining libraries (tg_owt, ada, tde2e, tlottie)
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        run: |
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
+
+      - name: Prune Tail Libraries intermediates
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          for name in tg_owt ada tde2e tlottie; do
+            d="$LibrariesPath/$name"
+            [ -d "$d" ] || continue
+            find "$d" '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' ')' -type f ')' -o -empty ')' -delete
+            mkdir -p "$d"
+            touch "$d/.cached"
+          done
+
+      - name: Save Tail Libraries cache
+        if: steps.cache-libs-tail.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\tg_owt
+            ${{ env.LibrariesPath }}\ada
+            ${{ env.LibrariesPath }}\tde2e
+            ${{ env.LibrariesPath }}\tlottie
+            ${{ env.LibrariesPath }}\cache_keys\tg_owt
+            ${{ env.LibrariesPath }}\cache_keys\ada
+            ${{ env.LibrariesPath }}\cache_keys\tde2e
+            ${{ env.LibrariesPath }}\cache_keys\tlottie
+          key: ${{ steps.cache-libs-tail.outputs.cache-primary-key }}
+
+  build-win64:
+    name: Build AyuGram.exe (Release x64)
+    needs: [deps-base, deps-qt, deps-heavy]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Clean up preinstalled software
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Submodules
+        shell: bash
+        run: |
+          cd "$TBUILD/$REPO_NAME"
+          git submodule update --init --depth=1
+
+      - name: Compute cache key & SDK
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" "$DOCPATH" | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+          echo "$(sha256sum "$TBUILD/$REPO_NAME/$PREPARE_PATH" | awk '{ print $1 }')" > CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+      - name: Restore ThirdParty cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-x64-third-party-${{ env.CACHE_KEY }}
+
+      - name: Restore Base Libraries cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\tg_owt
+            !${{ env.LibrariesPath }}\ada
+            !${{ env.LibrariesPath }}\tde2e
+            !${{ env.LibrariesPath }}\tlottie
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+            !${{ env.LibrariesPath }}\cache_keys\tg_owt
+            !${{ env.LibrariesPath }}\cache_keys\ada
+            !${{ env.LibrariesPath }}\cache_keys\tde2e
+            !${{ env.LibrariesPath }}\cache_keys\tlottie
+          key: ${{ runner.OS }}-x64-libs-base-v1-${{ env.CACHE_KEY }}
+
+      - name: Restore Qt cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-qt-v1-${{ env.CACHE_KEY }}
+
+      - name: Restore Tail Libraries cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\tg_owt
+            ${{ env.LibrariesPath }}\ada
+            ${{ env.LibrariesPath }}\tde2e
+            ${{ env.LibrariesPath }}\tlottie
+            ${{ env.LibrariesPath }}\cache_keys\tg_owt
+            ${{ env.LibrariesPath }}\cache_keys\ada
+            ${{ env.LibrariesPath }}\cache_keys\tde2e
+            ${{ env.LibrariesPath }}\cache_keys\tlottie
+          key: ${{ runner.OS }}-x64-libs-tail-v1-${{ env.CACHE_KEY }}
+
+      - name: Ensure Visual Studio 14.44 + ATL
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          $paths = @(& $vswhere -all -products '*' -property installationPath)
+          $targetPath = $null
+          $toolset = $null
+          foreach ($p in $paths) {
+            $msvcDir = Join-Path $p 'VC\Tools\MSVC'
+            if (Test-Path $msvcDir) {
+              $found = Get-ChildItem $msvcDir -Directory | Where-Object { $_.Name -like '14.44.*' } | Sort-Object Name -Descending | Select-Object -First 1
+              if ($found) {
+                $targetPath = $p
+                $toolset = $found
+                break
+              }
+            }
+          }
+          if (-not $targetPath) {
+            $targetPath = @(& $vswhere -latest -products '*' -property installationPath)[0]
+          }
+          $header = if ($toolset) { Join-Path $toolset.FullName 'atlmfc\include\atlbase.h' } else { $null }
+          if ($header -and (Test-Path $header)) {
+            Write-Host "MSVC 14.44 + ATL already present at $($toolset.FullName)."
+            exit 0
+          }
+          $args = @('modify', '--installPath', "`"$targetPath`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64', '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', '--quiet', '--norestart', '--nocache')
+          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $args
+          if ($proc.ExitCode -notin @(0, 3010)) {
+            throw "VS Installer exited with $($proc.ExitCode)."
+          }
+
+      - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        name: Native Tools Command Prompt
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: Verify cached libraries
+        run: |
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
+
+      - name: Configure & Build AyuGram (Release x64)
+        env:
+          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID || '611335' }}
+          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH || 'd524b414d21f4d37f08684c1df41ac9c' }}
+        run: |
+          cd %TBUILD%\%REPO_NAME%\Telegram
+          call configure.bat ^
+            x64 ^
+            -D TDESKTOP_API_ID=%TDESKTOP_API_ID% ^
+            -D TDESKTOP_API_HASH=%TDESKTOP_API_HASH% ^
+            -D CMAKE_CONFIGURATION_TYPES=Release ^
+            -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+          cmake --build ..\out --config Release --parallel --target Telegram
+
+      - name: Package AyuGram.exe
+        shell: bash
+        run: |
+          cd "$TBUILD/$REPO_NAME/out/Release"
+          mkdir -p artifact
+          if [ -f AyuGram.exe ]; then
+            cp AyuGram.exe artifact/AyuGram.exe
+          elif [ -f Telegram.exe ]; then
+            cp Telegram.exe artifact/AyuGram.exe
+          else
+            echo "::error::Built executable not found in out/Release!"
+            ls -la
+            exit 1
+          fi
+          (cd artifact && 7z a -mx5 AyuGram-win64-custom.zip AyuGram.exe)
+
+      - name: Upload AyuGram.exe artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: AyuGram-win64-custom
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}\out\Release\artifact\AyuGram-win64-custom.zip
+          retention-days: 30

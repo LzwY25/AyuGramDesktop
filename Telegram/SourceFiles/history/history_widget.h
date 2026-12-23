@@ -252,6 +252,16 @@ public:
 	[[nodiscard]] QVector<FullMsgId> replyReturns() const;
 	void setReplyReturns(PeerId peer, QVector<FullMsgId> replyReturns);
 
+	[[nodiscard]] FullMsgId currentJumpPosition() const;
+	[[nodiscard]] QVector<FullMsgId> jumpBackStack() const;
+	[[nodiscard]] QVector<FullMsgId> jumpForwardStack() const;
+	void setJumpHistory(
+		PeerId peer,
+		QVector<FullMsgId> backStack,
+		QVector<FullMsgId> forwardStack);
+	bool showJumpBack();
+	bool showJumpForward();
+
 	void escape();
 
 	void sendBotCommand(const Bot::SendCommandRequest &request);
@@ -1029,6 +1039,10 @@ private:
 	int _topDelta = 0;
 
 	SendPaymentHelper _sendPayment;
+
+	QVector<FullMsgId> _jumpBackStack;
+	QVector<FullMsgId> _jumpForwardStack;
+	bool _navigatingJumpHistory = false;
 
 	rpl::event_stream<> _cancelRequests;
 
