@@ -10,10 +10,6 @@ on:
   push:
     branches:
       - 'custom/**'
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - '!docs/building-win.md'
 
 concurrency:
   group: build-win64-${{ github.ref }}
