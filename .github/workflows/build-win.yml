@@ -560,6 +560,7 @@ jobs:
     name: Build AyuGram.exe (Release x64)
     needs: [deps-base, deps-qt, deps-heavy]
     runs-on: windows-latest
+    timeout-minutes: 150
     defaults:
       run:
         shell: cmd
@@ -701,33 +702,45 @@ jobs:
           TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID || '611335' }}
           TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH || 'd524b414d21f4d37f08684c1df41ac9c' }}
         run: |
+          where ninja
+          ninja --version
           cd %TBUILD%\%REPO_NAME%\Telegram
           call configure.bat ^
-            x64 ^
+            -G "Ninja Multi-Config" ^
             -D TDESKTOP_API_ID=%TDESKTOP_API_ID% ^
             -D TDESKTOP_API_HASH=%TDESKTOP_API_HASH% ^
             -D CMAKE_CONFIGURATION_TYPES=Release ^
             -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
             -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
+            -D DESKTOP_APP_ENABLE_LTO=OFF ^
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
-          cmake --build ..\out --config Release --parallel --target Telegram
+          cmake --build ..\out --config Release -j 3 --target Telegram
 
       - name: Package AyuGram.exe
         shell: bash
         run: |
-          cd "$TBUILD/$REPO_NAME/out/Release"
-          mkdir -p artifact
-          if [ -f AyuGram.exe ]; then
-            cp AyuGram.exe artifact/AyuGram.exe
-          elif [ -f Telegram.exe ]; then
-            cp Telegram.exe artifact/AyuGram.exe
-          else
-            echo "::error::Built executable not found in out/Release!"
-            ls -la
+          cd "$TBUILD/$REPO_NAME/out"
+          mkdir -p Release/artifact
+          EXE=""
+          for candidate in Release/AyuGram.exe Release/Telegram.exe AyuGram.exe Telegram.exe; do
+            if [ -f "$candidate" ]; then
+              EXE="$candidate"
+              break
+            fi
+          done
+          if [ -z "$EXE" ]; then
+            EXE="$(find . -maxdepth 3 \( -name 'AyuGram.exe' -o -name 'Telegram.exe' \) | head -n 1)"
+          fi
+          if [ -z "$EXE" ] || [ ! -f "$EXE" ]; then
+            echo "::error::Built executable not found in out/!"
+            find . -maxdepth 3 -name '*.exe'
             exit 1
           fi
-          (cd artifact && 7z a -mx5 AyuGram-win64-custom.zip AyuGram.exe)
+          echo "Found built binary: $EXE"
+          cp "$EXE" Release/artifact/AyuGram.exe
+          (cd Release/artifact && 7z a -mx5 AyuGram-win64-custom.zip AyuGram.exe)
+          ls -lh Release/artifact/AyuGram-win64-custom.zip
 
       - name: Upload AyuGram.exe artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
